@@ -122,6 +122,7 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-o
 .tm.low i{background:var(--red)}
 .tmrow b{min-width:2.6em;font-variant-numeric:tabular-nums}
 .side{display:flex;flex-direction:column;gap:6px;align-items:flex-end}
+.side .row{display:flex;gap:6px}
 details{width:100%;max-width:460px;font-size:13px}
 summary{cursor:pointer;font-weight:700;padding:2px 0}
 details ul{margin:6px 0 0;padding-left:1.2em;line-height:1.6}
@@ -325,7 +326,7 @@ const BROKERS=['wss://broker.hivemq.com:8884/mqtt','wss://broker.emqx.io:8084/mq
 /* 相手がアプリを離れても、この時間までは待つ(ミリ秒)。10秒たつと「離れているようです」と表示 */
 const GRACE=180000,STALE_AFTER=10000;
 const STALE_MSG='相手が離れているようです。最大3分は待ちます…';
-let moves=[],helloId=0,helloTimer=null,lastHello=0,lastTickAt=0;
+let hist=[],moves=[],helloId=0,helloTimer=null,lastHello=0,lastTickAt=0;
 const CR=(typeof crypto!=='undefined')?crypto:null;
 function hash(s){ // cyrb128：端末が違っても同じ合言葉から同じ値になる
   let h1=1779033703,h2=3144134277,h3=1013904242,h4=2773480762;
@@ -661,7 +662,7 @@ function startTurn(){
 function newGame(){
   clearTimeout(cpuT);
   S={board:Array.from({length:9},function(){return []}),res:[[2,2,2],[2,2,2]],turn:startTurn()};
-  over=null;sel=null;last=-1;busy=false;peek=false;moves=[];
+  over=null;sel=null;last=-1;busy=false;peek=false;moves=[];hist=[];
   if(cfg.mode==='online')renderOpts();
   startTimer();render();maybeCPU();
 }
@@ -674,7 +675,29 @@ function targets(sl){
   }
   return out;
 }
+function snap(){
+  return {board:S.board.map(function(b){return b.slice();}),res:[S.res[0].slice(),S.res[1].slice()],turn:S.turn,last:last,movesLen:moves.length};
+}
+function canUndo(){
+  if(cfg.mode==='online'||busy||!hist.length)return false;
+  if(cfg.mode==='cpu'&&S.turn===1&&!over)return false;   // CPUが考え中
+  return cfg.mode==='cpu'?hist.some(function(x){return x.turn===0;}):true;
+}
+function undoMove(){
+  if(!canUndo())return;
+  let i=hist.length-1;
+  if(cfg.mode==='cpu'){while(i>=0&&hist[i].turn!==0)i--;}   // CPU戦は、自分の番まで戻す
+  if(i<0)return;
+  const s=hist[i];
+  hist.length=i;
+  clearTimeout(cpuT);
+  S={board:s.board,res:s.res,turn:s.turn};
+  moves.length=s.movesLen;
+  over=null;sel=null;last=s.last;busy=false;
+  startTimer();render();maybeCPU();
+}
 function doMove(m,p,remote){
+  if(cfg.mode!=='online'){hist.push(snap());if(hist.length>200)hist.shift();}
   apply(S,m,p);
   last=m[2];
   moves.push(m);
@@ -868,7 +891,8 @@ function renderGame(){
     '<div><div class="t">'+dot+t+'</div>'+(h?'<div class="h">'+h+'</div>':'')
     +(deadline>0&&!over?'<div class="tmrow"><div class="tm"><i id="tmbar"></i></div><b id="tmtxt"></b></div>':'')+'</div>'
     +'<div class="side">'+(over?'<button type="button" class="cta" id="again">もう一度</button>':'')
-    +'<button type="button" class="chip" id="peekbtn" aria-pressed="'+peek+'">下をのぞく</button></div>';
+    +'<div class="row">'+(cfg.mode!=='online'?'<button type="button" class="chip" id="undobtn"'+(canUndo()?'':' disabled')+'>一手戻る</button>':'')
+    +'<button type="button" class="chip" id="peekbtn" aria-pressed="'+peek+'">下をのぞく</button></div></div>';
   tmUI();
   fit();
 }
@@ -944,6 +968,7 @@ app.addEventListener('click',function(e){
     if(cfg.mode==='online'&&net.conn){gameNo++;send({t:'again',gameNo:gameNo});}
     newGame();return;
   }
+  if(e.target.closest('#undobtn')){undoMove();return;}
   if(e.target.closest('#peekbtn')){peek=!peek;sel=null;render();return;}
   if(peek)return;
   if(over||busy)return;
